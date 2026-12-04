@@ -1506,7 +1506,10 @@ export default function Inventory({ toast, initialFilter = 'all' }) {
             <div className="text-sm font-semibold text-slate-500">
               {supplierImportRows.filter((r) => r.selected !== false).length} of {supplierImportRows.length} selected
               {supplierImportMeta.file_name ? ` · ${supplierImportMeta.file_name}` : ''}
-              {supplierImportMeta.format ? ` · ${String(supplierImportMeta.format).toUpperCase()}` : ''}
+              {supplierImportMeta.format === 'marg'
+                ? ' · Marg invoice'
+                : supplierImportMeta.format ? ` · ${String(supplierImportMeta.format).toUpperCase()}` : ''}
+              {supplierImportMeta.format === 'marg' && supplierImportMeta.strategy ? ` · ${supplierImportMeta.strategy}` : ''}
             </div>
             <div className="flex gap-3">
               <Button type="button" variant="secondary" disabled={supplierImportSaving} onClick={() => setSupplierImportOpen(false)}>

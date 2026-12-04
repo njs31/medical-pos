@@ -6,6 +6,7 @@ import { getDb } from "../database/db.js";
 import { runWithStockCheckpoint } from "../database/stockTimeline.js";
 import { parseBinarySupplierFile } from "./supplierFileBridge.js";
 import { resolvePurchaseRate } from "./purchaseRate.js";
+import { isMargInvoice, parseMargInvoiceRows } from "./margInvoice.js";
 
 export { resolvePurchaseRate };
 
@@ -337,7 +338,8 @@ function parseCsvBuffer(buffer, meta = {}) {
 function annotateRowConfidence(item) {
   const warnings = [];
   if (!item.batch) warnings.push("No batch found");
-  if (!item.expiry) warnings.push("No expiry found");
+  // Skip when the invoice itself says the product has no expiry (Marg 00000000).
+  if (!item.expiry && !item.no_expiry) warnings.push("No expiry found");
   if (!parseNumber(item.mrp)) warnings.push("No MRP found");
   if (!parseNumber(item.purchase_rate || item.rate)) warnings.push("No cost found");
 
@@ -419,10 +421,29 @@ export async function parseSupplierFile(filePath) {
   let strategy = EMPTY;
   let diagnostics = {};
 
+  let invoice = null;
+
   if (ext === ".csv" || ext === ".txt") {
     format = "csv";
     const buffer = await fs.readFile(filePath);
-    items = parseCsvBuffer(buffer, baseMeta);
+    const rows = parseCsvRows(buffer.toString("utf8"));
+    if (isMargInvoice(rows)) {
+      // Marg ERP e-invoice export: H/T/F records with no column headers.
+      format = "marg";
+      const marg = parseMargInvoiceRows(rows);
+      items = marg.items;
+      invoice = {
+        invoice_no: marg.invoice_no,
+        invoice_date: marg.invoice_date,
+        totals: marg.totals,
+      };
+      strategy = [
+        marg.invoice_no ? "Invoice " + marg.invoice_no : EMPTY,
+        marg.totals.matches_invoice ? EMPTY : "item totals don't match the invoice total - check quantities",
+      ].filter(Boolean).join(" · ");
+    } else {
+      items = parseCsvBuffer(buffer, baseMeta);
+    }
   } else if (ext === ".xlsx" || ext === ".xls" || ext === ".pdf") {
     format = ext === ".pdf" ? "pdf" : "excel";
     const parsed = await parseBinarySupplierFile(filePath, ext, resolveWorkerPath());
@@ -505,6 +526,7 @@ export async function parseSupplierFile(filePath) {
     item_count: preview.length,
     review_count: preview.filter((row) => row.needs_review).length,
     strategy,
+    invoice,
     items: preview,
   };
 }
