@@ -595,7 +595,7 @@ export default function NewBill({ toast, onBillSaved, persistentBill, setPersist
           <table className="min-w-full text-sm">
             <thead className="sticky top-0 bg-slate-100 text-left text-base font-black uppercase tracking-wide text-slate-700">
               <tr>
-                {['#', 'Product', 'Batch', 'Exp', 'Qty', 'MRP', 'Disc%', 'Amount', 'Profit', ''].map((heading) => (
+                {['#', 'Product', 'Batch', 'Exp', 'Qty', 'MRP', 'Cost', 'Disc%', 'Amount', 'Profit', ''].map((heading) => (
                   <th key={heading} className="px-4 py-4">
                     {heading}
                   </th>
@@ -741,6 +741,21 @@ export default function NewBill({ toast, onBillSaved, persistentBill, setPersist
                         </>
                       )}
                     </div>
+                  </td>
+                  {/* Staff only: what we paid, per strip or unit to match the MRP beside it. */}
+                  <td className="px-4 py-4">
+                    {item.has_cost ? (
+                      <>
+                        <div className="font-semibold text-slate-700">
+                          {formatCurrency(Number(item.purchase_rate) * (Number(item.tablets_per_sheet) || 1))}
+                        </div>
+                        <div className="whitespace-nowrap text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                          {Number(item.tablets_per_sheet) > 0 ? 'per sheet' : 'per unit'}
+                        </div>
+                      </>
+                    ) : (
+                      <div className="font-bold text-slate-400">—</div>
+                    )}
                   </td>
                   <td className="px-4 py-4">
                     <div className="flex items-center">
