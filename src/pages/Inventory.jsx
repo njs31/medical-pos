@@ -17,6 +17,7 @@ import {
   parseExpiry,
 } from '@/utils/formatters';
 import { filterMedicines } from '@/utils/medicineSearch';
+import { compareWithBill, purchaseLine, purchaseTotals, unitCost } from '@/utils/purchaseTotals';
 import { buildSupplierOptions, findSupplierOption } from '@/utils/supplierOptions';
 
 const ROWS_PER_PAGE = 100;
@@ -396,6 +397,8 @@ export default function Inventory({ toast, initialFilter = 'all' }) {
   const [supplierImportRows, setSupplierImportRows] = useState([]);
   const [supplierImportSaving, setSupplierImportSaving] = useState(false);
   const [supplierImportReviewOnly, setSupplierImportReviewOnly] = useState(false);
+  const [supplierBillTotal, setSupplierBillTotal] = useState('');
+  const [supplierCostWithGst, setSupplierCostWithGst] = useState(true);
   const bulkColumnKeys = useMemo(() => getBulkColumnKeys(bulkItemCategory), [bulkItemCategory]);
   const handleBulkNavigate = useCallback(
     (e, rowIndex, colKey) => {
@@ -833,14 +836,19 @@ export default function Inventory({ toast, initialFilter = 'all' }) {
         strategy: result.strategy || '',
       });
       setSupplierImportReviewOnly(false);
+      setSupplierBillTotal(result.invoice?.totals?.invoice_total || '');
+      setSupplierCostWithGst(true);
       setSupplierImportRows((result.items || []).map((row) => ({
         ...row,
+        bill_rate: row.bill_rate ?? row.purchase_rate ?? row.rate ?? '',
         supplier_name: supplier_name || row.supplier_name || '',
       })));
       setSupplierImportOpen(true);
     });
   }
 
+  const supplierImportTotals = purchaseTotals(supplierImportRows.filter((row) => row.selected !== false));
+  const supplierBillCheck = compareWithBill(supplierImportTotals.exact, supplierBillTotal);
   const supplierImportReviewCount = supplierImportRows.filter((row) => row?.needs_review).length;
 
   function updateSupplierImportRow(index, patch) {
@@ -863,7 +871,10 @@ export default function Inventory({ toast, initialFilter = 'all' }) {
       const importSupplier = await ensureSupplierSaved(supplierImportMeta.supplier_name);
       if (wasNew) toast(`New supplier ${importSupplier} saved`);
       const result = await window.api.supplierImport.apply(
-        selected.map((row) => ({ ...row, supplier_name: importSupplier })),
+        selected.map((row) => {
+          const cost = unitCost(row, supplierCostWithGst);
+          return { ...row, purchase_rate: cost, rate: cost, supplier_name: importSupplier };
+        }),
         { supplier_name: importSupplier },
       );
       if (!result?.success) {
@@ -1502,6 +1513,89 @@ export default function Inventory({ toast, initialFilter = 'all' }) {
         viewportInset={4}
         onClose={() => { if (!supplierImportSaving) setSupplierImportOpen(false); }}
         footer={
+          <>
+          <div className="mb-3 flex flex-wrap items-end justify-between gap-x-6 gap-y-2 border-b border-slate-200 pb-3">
+            <div className="flex flex-wrap items-end gap-4 text-xs font-semibold text-slate-600">
+              <label className="w-28">
+                Extra disc % for all
+                <input
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="0.01"
+                  className={`${BULK_INPUT} mt-1`}
+                  placeholder="e.g. 6"
+                  onChange={(e) => {
+                    const discount_percent = e.target.value;
+                    if (discount_percent === '') return;
+                    setSupplierImportRows((prev) => prev.map((row) => ({ ...row, discount_percent })));
+                  }}
+                />
+              </label>
+              <label className="w-28">
+                GST % for all
+                <input
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="0.01"
+                  className={`${BULK_INPUT} mt-1`}
+                  placeholder="e.g. 5"
+                  onChange={(e) => {
+                    const gst_percent = e.target.value;
+                    if (gst_percent === '') return;
+                    setSupplierImportRows((prev) => prev.map((row) => ({ ...row, gst_percent })));
+                  }}
+                />
+              </label>
+              <label className="w-28">
+                Bill total (₹)
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  className={`${BULK_INPUT} mt-1`}
+                  placeholder="From the printed bill"
+                  value={supplierBillTotal}
+                  onChange={(e) => setSupplierBillTotal(e.target.value)}
+                />
+              </label>
+              <label className="flex items-center gap-2 pb-1.5">
+                <input
+                  type="checkbox"
+                  checked={supplierCostWithGst}
+                  onChange={(e) => setSupplierCostWithGst(e.target.checked)}
+                />
+                GST in Cost &amp; Margin
+              </label>
+            </div>
+            <div className="flex flex-wrap items-end gap-5 text-right text-sm">
+              {[
+                ['Sub total', supplierImportTotals.gross],
+                ['Disc.', -supplierImportTotals.discount],
+                ['Taxable', supplierImportTotals.taxable],
+                ['CGST', supplierImportTotals.cgst],
+                ['SGST', supplierImportTotals.sgst],
+                ['Round off', supplierImportTotals.roundOff],
+              ].map(([label, value]) => (
+                <div key={label}>
+                  <div className="text-xs text-slate-500">{label}</div>
+                  <div className="font-semibold text-slate-800">{formatCurrency(value)}</div>
+                </div>
+              ))}
+              <div>
+                <div className="text-xs font-bold text-slate-600">NET AMOUNT</div>
+                <div className="text-xl font-bold text-slate-900">{formatCurrency(supplierImportTotals.payable)}</div>
+              </div>
+              {supplierBillCheck ? (
+                <div className={`rounded-lg px-3 py-2 font-bold ${supplierBillCheck.matches ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>
+                  {supplierBillCheck.matches
+                    ? 'Matches the bill'
+                    : `Bill is ${formatCurrency(Math.abs(supplierBillCheck.difference))} ${supplierBillCheck.difference > 0 ? 'higher' : 'lower'}`}
+                </div>
+              ) : null}
+            </div>
+          </div>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="text-sm font-semibold text-slate-500">
               {supplierImportRows.filter((r) => r.selected !== false).length} of {supplierImportRows.length} selected
@@ -1520,6 +1614,7 @@ export default function Inventory({ toast, initialFilter = 'all' }) {
               </Button>
             </div>
           </div>
+          </>
         }
       >
         <div className="flex h-full min-h-0 flex-col gap-4">
@@ -1592,7 +1687,7 @@ export default function Inventory({ toast, initialFilter = 'all' }) {
             </div>
           ) : null}
 
-          <div className="min-h-0 flex-1 overflow-auto rounded-lg border border-slate-200">
+          <div className="min-h-[340px] flex-1 overflow-auto rounded-lg border border-slate-200">
             <table className="min-w-[1400px] w-full text-xs">
               <thead className="sticky top-0 z-10 bg-slate-100 text-left text-[10px] uppercase tracking-wide text-slate-500">
                 <tr>
@@ -1604,9 +1699,14 @@ export default function Inventory({ toast, initialFilter = 'all' }) {
                   <th className="min-w-[90px] px-2 py-2">Batch</th>
                   <th className="min-w-[70px] px-2 py-2">Expiry</th>
                   <th className="min-w-[80px] px-2 py-2">MRP</th>
-                  <th className="min-w-[80px] px-2 py-2">Cost</th>
+                  <th className="min-w-[70px] px-2 py-2" title="Total received, including free goods">Qty *</th>
+                  <th className="min-w-[60px] px-2 py-2">Free</th>
+                  <th className="min-w-[80px] px-2 py-2" title="Distributor's rate before the extra discount">Rate</th>
+                  <th className="min-w-[70px] px-2 py-2">Extra Disc %</th>
+                  <th className="min-w-[60px] px-2 py-2">GST %</th>
+                  <th className="min-w-[90px] px-2 py-2" title="Rate × billed qty − extra discount + GST">Final Amount</th>
+                  <th className="min-w-[80px] px-2 py-2" title="Per unit, after the extra discount">Cost</th>
                   <th className="min-w-[70px] px-2 py-2">Margin %</th>
-                  <th className="min-w-[70px] px-2 py-2">Qty *</th>
                   <th className="min-w-[70px] px-2 py-2">Pack</th>
                   <th className="min-w-[90px] px-2 py-2">HSN</th>
                   <th className="min-w-[70px] px-2 py-2">Tabs</th>
@@ -1692,21 +1792,11 @@ export default function Inventory({ toast, initialFilter = 'all' }) {
                         <input
                           type="number"
                           min="0"
-                          step="0.01"
+                          step="1"
                           className={BULK_INPUT}
-                          value={row.purchase_rate ?? row.rate ?? ''}
-                          onChange={(e) => updateSupplierImportRow(index, { purchase_rate: e.target.value, rate: e.target.value })}
+                          value={row.stock_qty ?? ''}
+                          onChange={(e) => updateSupplierImportRow(index, { stock_qty: e.target.value })}
                         />
-                      </td>
-                      <td className="px-2 py-1.5 text-center font-semibold text-slate-700">
-                        {(() => {
-                          const mrp = Number(row.mrp) || 0;
-                          const cost = Number(row.purchase_rate ?? row.rate) || 0;
-                          if (mrp <= 0) return <span className="text-slate-400">—</span>;
-                          const pct = ((mrp - cost) / mrp) * 100;
-                          const tone = pct < 0 ? 'text-rose-600' : pct < 15 ? 'text-amber-700' : 'text-emerald-700';
-                          return <span className={tone}>{pct.toFixed(1)}%</span>;
-                        })()}
                       </td>
                       <td className="px-2 py-1.5">
                         <input
@@ -1714,9 +1804,53 @@ export default function Inventory({ toast, initialFilter = 'all' }) {
                           min="0"
                           step="1"
                           className={BULK_INPUT}
-                          value={row.stock_qty ?? ''}
-                          onChange={(e) => updateSupplierImportRow(index, { stock_qty: e.target.value })}
+                          value={row.free_qty ?? ''}
+                          onChange={(e) => updateSupplierImportRow(index, { free_qty: e.target.value })}
                         />
+                      </td>
+                      <td className="px-2 py-1.5">
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          className={BULK_INPUT}
+                          value={row.bill_rate ?? ''}
+                          onChange={(e) => updateSupplierImportRow(index, { bill_rate: e.target.value })}
+                        />
+                      </td>
+                      <td className="px-2 py-1.5">
+                        <input
+                          type="number"
+                          min="0"
+                          max="100"
+                          step="0.01"
+                          className={BULK_INPUT}
+                          value={row.discount_percent ?? ''}
+                          onChange={(e) => updateSupplierImportRow(index, { discount_percent: e.target.value })}
+                        />
+                      </td>
+                      <td className="px-2 py-1.5">
+                        <input
+                          type="number"
+                          min="0"
+                          max="100"
+                          step="0.01"
+                          className={BULK_INPUT}
+                          value={row.gst_percent ?? ''}
+                          onChange={(e) => updateSupplierImportRow(index, { gst_percent: e.target.value })}
+                        />
+                      </td>
+                      <td className="px-2 py-1.5 text-right font-bold text-slate-900">{formatCurrency(purchaseLine(row).total)}</td>
+                      <td className="px-2 py-1.5 text-right font-semibold text-slate-700">{formatCurrency(unitCost(row, supplierCostWithGst))}</td>
+                      <td className="px-2 py-1.5 text-center font-semibold text-slate-700">
+                        {(() => {
+                          const mrp = Number(row.mrp) || 0;
+                          const cost = unitCost(row, supplierCostWithGst);
+                          if (mrp <= 0) return <span className="text-slate-400">—</span>;
+                          const pct = ((mrp - cost) / mrp) * 100;
+                          const tone = pct < 0 ? 'text-rose-600' : pct < 15 ? 'text-amber-700' : 'text-emerald-700';
+                          return <span className={tone}>{pct.toFixed(1)}%</span>;
+                        })()}
                       </td>
                       <td className="px-2 py-1.5">
                         <input

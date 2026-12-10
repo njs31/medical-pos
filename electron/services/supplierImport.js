@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { getDb } from "../database/db.js";
 import { runWithStockCheckpoint } from "../database/stockTimeline.js";
 import { parseBinarySupplierFile } from "./supplierFileBridge.js";
-import { resolvePurchaseRate } from "./purchaseRate.js";
+import { resolvePurchaseRate, resolveTradeTerms } from "./purchaseRate.js";
 import { isMargInvoice, parseMargInvoiceRows } from "./margInvoice.js";
 
 export { resolvePurchaseRate };
@@ -17,6 +17,11 @@ const DQUOTE = String.fromCharCode(34);
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 
 const FIELD_SYNONYMS = {
+  // Exact matches only, and claimed first so "gst_rate"/"disc_rate" can't be read as the rate.
+  discount_percent: ['dis', 'disc', 'discount', 'dis_per', 'disc_per', 'dis_percent', 'disc_percent', 'discount_percent', 'disc_rate', 'discount_rate', 'trade_disc', 'cd', 'td'],
+  gst_percent: ['gst', 'gst_per', 'gst_percent', 'gst_rate', 'igst', 'igst_per', 'igst_percent', 'tax', 'tax_per', 'tax_percent', 'tax_rate'],
+  cgst_percent: ['cgst', 'cgst_per', 'cgst_percent', 'cgst_rate'],
+  sgst_percent: ['sgst', 'sgst_per', 'sgst_percent', 'sgst_rate'],
   name: [
     "item_name", "itemname", "product_name", "productname", "prod_name", "prodname", "product", "medicine_name",
     "medicine", "item", "items", "particulars", "particular", "description", "item_description", "drug_name",
@@ -113,7 +118,7 @@ function scoreHeader(header, synonyms, { exactOnly = false } = {}) {
 function mapHeaders(headers) {
   const mapping = {};
   const used = new Set();
-  const exactFields = new Set(['batch', 'expiry', 'qty', 'mrp', 'hsn_code']);
+  const exactFields = new Set(['batch', 'expiry', 'qty', 'mrp', 'hsn_code', 'discount_percent', 'gst_percent', 'cgst_percent', 'sgst_percent']);
 
   for (const [field, synonyms] of Object.entries(FIELD_SYNONYMS)) {
     let best = { index: -1, score: 0 };
@@ -152,6 +157,8 @@ function mapHeaders(headers) {
     }
   });
 
+  // A "net rate" already has the discount taken off; don't take it off twice.
+  if (normalizeHeader(headers[mapping.rate]) === 'net_rate') delete mapping.discount_percent;
   return mapping;
 }
 
@@ -190,7 +197,19 @@ function rowFromMappedValues(values, mapping, meta = {}) {
   const mrp = parseNumber(get('mrp'));
   const rate = parseNumber(get('rate'));
   const amount = parseNumber(get('amount'));
-  const purchaseRate = resolvePurchaseRate({ rate, amount, qty: stockQty, mrp });
+  const billedQty = qty > 0 ? qty : stockQty;
+  // Distributor's rate before the extra discount (amount ÷ billed qty when no rate column is found).
+  const billRate = resolvePurchaseRate({ rate, amount, qty: billedQty, mrp });
+  const terms = resolveTradeTerms({
+    rate: billRate,
+    qty: billedQty,
+    amount,
+    discount: parseNumber(get('discount_percent')),
+    gst: parseNumber(get('gst_percent')),
+    cgst: parseNumber(get('cgst_percent')),
+    sgst: parseNumber(get('sgst_percent')),
+  });
+  const purchaseRate = Number((billRate * (1 - terms.discount_percent / 100)).toFixed(4));
 
   return {
     name,
@@ -201,10 +220,13 @@ function rowFromMappedValues(values, mapping, meta = {}) {
     mrp,
     rate: purchaseRate,
     purchase_rate: purchaseRate,
+    bill_rate: billRate,
+    ...terms,
     amount,
     sgst_percent: 0,
     cgst_percent: 0,
     stock_qty: stockQty,
+    free_qty: freeQty,
     reorder_level: getLowStockThreshold(stockQty),
     tablets_per_sheet: 0,
     supplier_name: get("supplier_name") || meta.supplier_name || EMPTY,
@@ -259,13 +281,24 @@ function parseCsvRows(content) {
   return rows;
 }
 
-function detectSupplierFromFileName(fileName = EMPTY) {
+export function detectSupplierFromFileName(fileName = EMPTY) {
   const base = String(fileName || EMPTY).replace(/\.[^.]+$/, EMPTY);
   const parts = base.split(/[_\-]+/).map((part) => part.trim()).filter(Boolean);
-  const hit = parts.find(
+  const hit = parts.findIndex(
     (part) => /pharma|distribut|agency|agencies|enterprise/i.test(part) && !/dharvi|polyclinic|medical/i.test(part),
   );
-  return hit ? cleanProductName(hit) : EMPTY;
+  if (hit < 0) return EMPTY;
+  if (/\s/.test(parts[hit])) return cleanProductName(parts[hit]);
+
+  // "SHESHADRI_PHARMA_DISTRIBUTORS_20261130_…" puts one word in each part, so
+  // take the whole run of words around the hit, not just "PHARMA".
+  const isNameWord = (part) => /^[A-Za-z&.]+$/.test(part || EMPTY)
+    && !/^(dharvi|polyclinic|medicals?|invoice|inv|bill|email|csv)$/i.test(part);
+  let start = hit;
+  let end = hit;
+  while (isNameWord(parts[start - 1])) start -= 1;
+  while (isNameWord(parts[end + 1])) end += 1;
+  return cleanProductName(parts.slice(start, end + 1).join(" "));
 }
 
 function looksLikeDistributorName(name = EMPTY) {

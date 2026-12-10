@@ -116,6 +116,9 @@ export function parseMargInvoiceRows(rows = []) {
       sgst_percent: 0,
       cgst_percent: 0,
       stock_qty: stockQty,
+      free_qty: free,
+      // Distributor's rate before the extra discount, so the bill can be recalculated.
+      bill_rate: rate > 0 ? rate : undefined,
       tablets_per_sheet: 0,
       supplier_name,
       item_category: categoryFromHsn(row[T.hsn]),
@@ -123,7 +126,8 @@ export function parseMargInvoiceRows(rows = []) {
       product_type: '',
       combination: '',
       source_hint: 'marg',
-      discount_percent: num(row[T.discountPercent]),
+      // With no rate the cost comes from the amount, which already has the discount taken off.
+      discount_percent: rate > 0 ? num(row[T.discountPercent]) : 0,
       gst_percent: num(row[T.gstPercent]),
       gst_amount: num(row[T.gstAmount]),
     });

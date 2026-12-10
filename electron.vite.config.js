@@ -10,8 +10,11 @@ function copySupplierWorkerPlugin() {
       const from = path.resolve('electron/services/supplierFileWorker.mjs');
       const toDir = path.resolve('out/main');
       const to = path.join(toDir, 'supplierFileWorker.mjs');
+      // The worker imports this at runtime, so it has to sit next to it.
+      const rateFrom = path.resolve('electron/services/purchaseRate.js');
       fs.mkdirSync(toDir, { recursive: true });
       fs.copyFileSync(from, to);
+      fs.copyFileSync(rateFrom, path.join(toDir, 'purchaseRate.js'));
     },
   };
 }
