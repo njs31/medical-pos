@@ -3,6 +3,7 @@ import Button from '@/components/ui/Button';
 import Input from '@/components/ui/Input';
 import PaymentMethodSelector from '@/components/PaymentMethodSelector';
 import { calculateBillTotals } from '@/utils/calculations';
+import { capItemDiscount, itemLossWarning } from '@/utils/lossCheck';
 import { formatCurrency, formatInventoryQty, isExpiringWithin, todayIso } from '@/utils/formatters';
 import { filterMedicines } from '@/utils/medicineSearch';
 import { numberToIndianWords } from '@/utils/numberToWords';
@@ -143,6 +144,7 @@ export default function NewBill({ toast, onBillSaved, persistentBill, setPersist
   const [search, setSearch] = useState('');
   const [results, setResults] = useState([]);
   const [catalog, setCatalog] = useState([]);
+  const [cappedDiscounts, setCappedDiscounts] = useState({});
   const searchInputRef = useRef(null);
   const searchWrapRef = useRef(null);
 
@@ -266,6 +268,7 @@ export default function NewBill({ toast, onBillSaved, persistentBill, setPersist
     () => calculateBillTotals(bill.items, bill.discount_percent),
     [bill.discount_percent, bill.items],
   );
+  const itemsWithoutCost = totals.items.filter((item) => !item.has_cost).length;
 
   function addManualItem() {
     setBill((prev) => ({
@@ -318,6 +321,14 @@ export default function NewBill({ toast, onBillSaved, persistentBill, setPersist
         return { ...item, [keyOrPatch]: value };
       }),
     }));
+  }
+
+  // Stops a loss at the discount box, rather than when the bill is saved or printed.
+  function changeDiscount(index, value) {
+    const item = bill.items[index];
+    const discount = capItemDiscount(item, value, bill.discount_percent);
+    setCappedDiscounts((prev) => ({ ...prev, [item.id]: discount < Math.min(100, Number(value) || 0) ? discount : null }));
+    updateItem(index, 'discount', discount);
   }
 
   function removeItem(index) {
@@ -394,9 +405,6 @@ export default function NewBill({ toast, onBillSaved, persistentBill, setPersist
       errs.doctor_name = 'Numbers are not allowed in doctor name';
     }
 
-    const globalDiscPct = Math.max(0, Math.min(100, Number(bill.discount_percent || 0)));
-    const globalFactor = 1 - globalDiscPct / 100;
-
     bill.items.forEach((item, index) => {
       if (item.is_manual && !String(item.product_name || '').trim()) {
         errs[`item_${index}_name`] = 'Product name is required';
@@ -407,18 +415,8 @@ export default function NewBill({ toast, onBillSaved, persistentBill, setPersist
         errs[`item_${index}_qty`] = `You cannot bill more than what is in your current inventory. Your inventory: ${formatInventoryQty(item.stock_qty, item.tablets_per_sheet, item.item_category)}`;
       }
 
-      const purchaseRate = Number(item.purchase_rate) || 0;
-      const sellRate = Number(item.rate) || 0;
-      const lineDiscPct = Math.max(0, Math.min(100, Number(item.discount || 0)));
-      const effectiveRate = sellRate * (1 - lineDiscPct / 100) * globalFactor;
-      if (purchaseRate > 0 && effectiveRate < purchaseRate) {
-        const tps = Number(item.tablets_per_sheet) || 0;
-        const isPerSheet = item.item_category === 'Medicine' && tps > 0;
-        const purchaseDisplay = isPerSheet ? purchaseRate * tps : purchaseRate;
-        const sellDisplay = isPerSheet ? effectiveRate * tps : effectiveRate;
-        const unitLabel = isPerSheet ? 'sheet' : 'unit';
-        errs[`item_${index}_loss`] = `Selling below purchase cost after discount. Purchase ${formatCurrency(purchaseDisplay)}/${unitLabel} > selling ${formatCurrency(sellDisplay)}/${unitLabel}.`;
-      }
+      const lossWarning = itemLossWarning(item, bill.discount_percent);
+      if (lossWarning) errs[`item_${index}_loss`] = lossWarning;
     });
 
     return errs;
@@ -729,17 +727,6 @@ export default function NewBill({ toast, onBillSaved, persistentBill, setPersist
                           {formatCurrency(item.mrp)}
                         </div>
                       )}
-                      {errors[`item_${index}_loss`] && (
-                        <>
-                          <div className="mt-1 text-[10px] font-bold uppercase tracking-wider text-red-600">
-                            ⚠ Loss
-                          </div>
-                          <div className="absolute left-0 top-full z-10 mt-1 w-[260px] rounded-lg bg-red-600 p-2 text-[11px] font-bold text-white shadow-xl">
-                            {errors[`item_${index}_loss`]}
-                            <div className="absolute -top-1 left-4 h-2 w-2 rotate-45 bg-red-600" />
-                          </div>
-                        </>
-                      )}
                     </div>
                   </td>
                   {/* Staff only: what we paid, per strip or unit to match the MRP beside it. */}
@@ -760,7 +747,9 @@ export default function NewBill({ toast, onBillSaved, persistentBill, setPersist
                   <td className="px-4 py-4">
                     <div className="flex items-center">
                       <input
-                        className="w-16 rounded-xl border border-slate-300 px-2 py-2 font-bold text-slate-700 transition focus:border-blue-500 outline-none"
+                        className={`w-20 rounded-xl border px-2 py-2 font-bold transition focus:border-blue-500 outline-none ${
+                          errors[`item_${index}_loss`] ? 'border-red-500 bg-red-50 text-red-700' : 'border-slate-300 text-slate-700'
+                        }`}
                         type="number"
                         min="0"
                         max="100"
@@ -773,11 +762,23 @@ export default function NewBill({ toast, onBillSaved, persistentBill, setPersist
                             v = v.replace(/^0+(?=\d)/, '');
                             e.target.value = v;
                           }
-                          updateItem(index, 'discount', v === '' ? 0 : Number(v));
+                          changeDiscount(index, v);
                         }}
                       />
                       <span className="ml-1 text-xs font-bold text-slate-400">%</span>
                     </div>
+                    {cappedDiscounts[item.id] != null && !errors[`item_${index}_loss`] && (
+                      <div role="status" className="mt-2 w-44 rounded-lg bg-amber-50 px-2 py-1.5 text-xs font-bold text-amber-700">
+                        {cappedDiscounts[item.id] > 0
+                          ? `Highest discount is ${cappedDiscounts[item.id]}%. More would be a loss.`
+                          : 'No discount possible. It would be a loss.'}
+                      </div>
+                    )}
+                    {errors[`item_${index}_loss`] && (
+                      <div role="alert" className="mt-2 w-44 rounded-lg bg-red-50 px-2 py-1.5 text-xs font-bold text-red-700">
+                        ⚠ {errors[`item_${index}_loss`]}
+                      </div>
+                    )}
                   </td>
                   <td className="px-4 py-4 font-bold text-slate-900">{formatCurrency(item.amount)}</td>
                   <td className="px-4 py-4">
@@ -839,7 +840,19 @@ export default function NewBill({ toast, onBillSaved, persistentBill, setPersist
               <div className="mt-1 text-2xl font-extrabold text-red-600">- {formatCurrency(totals.discountAmount)}</div>
             </div>
 
-            <div className={`sm:col-span-2 rounded-2xl border p-4 ${
+            <div className="rounded-2xl border border-slate-100 bg-slate-50 p-4">
+              <div className="text-xs font-bold uppercase tracking-wider text-slate-400">Total Cost</div>
+              <div className="mt-1 text-2xl font-extrabold text-slate-900">
+                {totals.totalProfit == null ? '—' : formatCurrency(totals.totalCost)}
+              </div>
+              {totals.totalProfit != null && itemsWithoutCost > 0 && (
+                <div className="mt-1 text-xs font-bold text-amber-600">
+                  {itemsWithoutCost} {itemsWithoutCost === 1 ? 'item has' : 'items have'} no purchase cost
+                </div>
+              )}
+            </div>
+
+            <div className={`rounded-2xl border p-4 ${
               totals.totalProfit == null
                 ? 'border-amber-100 bg-amber-50'
                 : Number(totals.totalProfit) < 0
@@ -858,7 +871,7 @@ export default function NewBill({ toast, onBillSaved, persistentBill, setPersist
                 <span className="ml-2 text-xs font-bold text-slate-500">
                   {totals.totalProfit == null
                     ? '(set purchase cost on products to see profit)'
-                    : `(${Number(totals.totalProfitMargin).toFixed(1)}% • cost ${formatCurrency(totals.totalCost)})`}
+                    : `(${Number(totals.totalProfitMargin).toFixed(1)}% margin)`}
                 </span>
               </div>
             </div>
