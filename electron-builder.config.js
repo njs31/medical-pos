@@ -21,6 +21,10 @@ export default {
       from: 'electron/services/supplierFileWorker.mjs',
       to: 'supplierFileWorker.mjs',
     },
+    {
+      from: 'electron/services/purchaseRate.js',
+      to: 'purchaseRate.js',
+    },
   ],
   extraMetadata: {
     main: 'out/main/main.js',

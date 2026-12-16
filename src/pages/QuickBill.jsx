@@ -3,6 +3,7 @@ import Button from '@/components/ui/Button';
 import Input from '@/components/ui/Input';
 import PaymentMethodSelector from '@/components/PaymentMethodSelector';
 import { calculateBillTotals } from '@/utils/calculations';
+import { capItemDiscount, itemLossWarning } from '@/utils/lossCheck';
 import { formatCurrency, formatInventoryQty, todayIso } from '@/utils/formatters';
 import { filterMedicines } from '@/utils/medicineSearch';
 import { numberToIndianWords } from '@/utils/numberToWords';
@@ -169,6 +170,7 @@ export default function QuickBill({ toast, shopSettings, editBillId, onNavigate 
   const [search, setSearch] = useState('');
   const [results, setResults] = useState([]);
   const [catalog, setCatalog] = useState([]);
+  const [cappedDiscounts, setCappedDiscounts] = useState({});
   const searchInputRef = useRef(null);
   const searchWrapRef = useRef(null);
 
@@ -261,16 +263,8 @@ export default function QuickBill({ toast, shopSettings, editBillId, onNavigate 
   const lossErrors = useMemo(() => {
     const errs = {};
     bill.items.forEach((item, index) => {
-      const purchaseRate = Number(item.purchase_rate) || 0;
-      const sellRate = Number(item.rate) || 0;
-      if (purchaseRate > 0 && sellRate < purchaseRate) {
-        const tps = Number(item.tablets_per_sheet) || 0;
-        const isPerSheet = item.item_category === 'Medicine' && tps > 0;
-        const purchaseDisplay = isPerSheet ? purchaseRate * tps : purchaseRate;
-        const sellDisplay = isPerSheet ? sellRate * tps : sellRate;
-        const unitLabel = isPerSheet ? 'sheet' : 'unit';
-        errs[index] = `Selling below purchase cost. Purchase ${formatCurrency(purchaseDisplay)}/${unitLabel} > selling ${formatCurrency(sellDisplay)}/${unitLabel}.`;
-      }
+      const lossWarning = itemLossWarning(item);
+      if (lossWarning) errs[index] = lossWarning;
     });
     return errs;
   }, [bill.items]);
@@ -347,6 +341,14 @@ export default function QuickBill({ toast, shopSettings, editBillId, onNavigate 
       ...prev,
       items: prev.items.map((item, idx) => (idx === index ? { ...item, ...update } : item)),
     }));
+  }
+
+  // Stops a loss at the discount box, rather than when the bill is saved or printed.
+  function changeDiscount(index, value) {
+    const item = bill.items[index];
+    const discount = capItemDiscount(item, value, 0);
+    setCappedDiscounts((prev) => ({ ...prev, [item.id]: discount < Math.min(100, Number(value) || 0) ? discount : null }));
+    updateItem(index, { discount });
   }
 
   function removeItem(index) {
@@ -661,10 +663,17 @@ export default function QuickBill({ toast, shopSettings, editBillId, onNavigate 
                         max="100"
                         value={item.discount}
                         onFocus={(e) => e.target.select()}
-                        onChange={(e) => updateItem(index, { discount: Number(e.target.value) })}
+                        onChange={(e) => changeDiscount(index, e.target.value)}
                       />
                       <span className="ml-1 text-[10px] font-bold text-slate-400">%</span>
                     </div>
+                    {cappedDiscounts[item.id] != null && !lossErrors[index] && (
+                      <div role="status" className="mt-2 w-44 rounded-lg bg-amber-50 px-2 py-1.5 text-xs font-bold text-amber-700">
+                        {cappedDiscounts[item.id] > 0
+                          ? `Highest discount is ${cappedDiscounts[item.id]}%. More would be a loss.`
+                          : 'No discount possible. It would be a loss.'}
+                      </div>
+                    )}
                   </td>
                   <td className="px-4 py-4 text-slate-900 font-bold">
                     {formatCurrency(totals.items[index]?.amount || 0)}

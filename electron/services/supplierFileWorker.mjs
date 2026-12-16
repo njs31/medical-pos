@@ -3,7 +3,7 @@ import fsSync from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
-import { resolvePurchaseRate } from './purchaseRate.js';
+import { resolvePurchaseRate, resolveTradeTerms } from './purchaseRate.js';
 
 const EMPTY = String();
 
@@ -185,6 +185,11 @@ function cleanProductName(name) {
 }
 
 const FIELD_SYNONYMS = {
+  // Exact matches only, and claimed first so "gst_rate"/"disc_rate" can't be read as the rate.
+  discount_percent: ['dis', 'disc', 'discount', 'dis_per', 'disc_per', 'dis_percent', 'disc_percent', 'discount_percent', 'disc_rate', 'discount_rate', 'trade_disc', 'cd', 'td'],
+  gst_percent: ['gst', 'gst_per', 'gst_percent', 'gst_rate', 'igst', 'igst_per', 'igst_percent', 'tax', 'tax_per', 'tax_percent', 'tax_rate'],
+  cgst_percent: ['cgst', 'cgst_per', 'cgst_percent', 'cgst_rate'],
+  sgst_percent: ['sgst', 'sgst_per', 'sgst_percent', 'sgst_rate'],
   name: [
     'product_name', 'productname', 'item_name', 'itemname', 'prod_name', 'prodname', 'medicine_name',
     'medicine', 'particulars', 'particular', 'description', 'item_description', 'drug_name',
@@ -207,7 +212,7 @@ const FIELD_SYNONYMS = {
 };
 
 // Fields where a loose partial match causes more harm than a miss.
-const EXACT_FIELDS = new Set(['batch', 'expiry', 'qty', 'mrp', 'hsn_code']);
+const EXACT_FIELDS = new Set(['batch', 'expiry', 'qty', 'mrp', 'hsn_code', 'discount_percent', 'gst_percent', 'cgst_percent', 'sgst_percent']);
 
 function scoreHeader(header, synonyms, { exactOnly = false } = {}) {
   const h = normalizeHeader(header);
@@ -274,6 +279,8 @@ function mapHeaders(headers) {
       used.add(best.index);
     }
   }
+  // A "net rate" already has the discount taken off; don't take it off twice.
+  if (normalizeHeader(headers[mapping.rate]) === 'net_rate') delete mapping.discount_percent;
   return mapping;
 }
 
@@ -365,7 +372,19 @@ function rowFromMappedValues(values, mapping, meta = {}) {
     if (!(rate > 0) && split.rate > 0) rate = split.rate;
   }
 
-  const purchaseRate = resolvePurchaseRate({ rate, amount, qty: stockQty, mrp });
+  const billedQty = qty > 0 ? qty : stockQty;
+  // Distributor's rate before the extra discount (amount ÷ billed qty when no rate column is found).
+  const billRate = resolvePurchaseRate({ rate, amount, qty: billedQty, mrp });
+  const terms = resolveTradeTerms({
+    rate: billRate,
+    qty: billedQty,
+    amount,
+    discount: parseNumber(get('discount_percent')),
+    gst: parseNumber(get('gst_percent')),
+    cgst: parseNumber(get('cgst_percent')),
+    sgst: parseNumber(get('sgst_percent')),
+  });
+  const purchaseRate = Number((billRate * (1 - terms.discount_percent / 100)).toFixed(4));
   if (stockQty <= 0) return null;
 
   return {
@@ -377,6 +396,8 @@ function rowFromMappedValues(values, mapping, meta = {}) {
     mrp,
     rate: purchaseRate,
     purchase_rate: purchaseRate,
+    bill_rate: billRate,
+    ...terms,
     amount,
     stock_qty: stockQty,
     free_qty: freeQty,
